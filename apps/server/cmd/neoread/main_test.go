@@ -53,6 +53,9 @@ func fakeReader(t *testing.T) (dir string, requests *[]*http.Request) {
 				{ID: "p2-b2", Unit: 2, Label: "text", Text: "Oze wins.", Translation: ""},
 				{ID: "p2-b3", Unit: 2, Label: "text", Text: "ada@example.com", Translation: "ada@example.com"},
 				{ID: "p3-b1", Unit: 3, Label: "table", Text: "Table 1: Results.", Translation: "表 1：结果。"},
+				{ID: "p3-b2", Unit: 3, Label: "table", Text: "Table 2: Cost. Oze 1.2 2PL 3.4", Approximate: true, Translation: "表 2：成本。"},
+				{ID: "p3-b3", Unit: 3, Label: "display_formula", Text: "$$a^2$$", Translation: "$$a^2$$"},
+				{ID: "p3-b4", Unit: 3, Label: "display_formula", Text: "a 2 + b", Approximate: true},
 			}})
 		case r.URL.Path == "/api/search":
 			reply([]searchHit{{DocumentID: testDocuments[0].ID, Title: "Oze", Type: "pdf", Unit: 2, BlockID: "p2-b2", Side: "translation", Excerpt: "…胜出…"}})
@@ -190,16 +193,16 @@ func TestReadFormatsPagesAndTranslations(t *testing.T) {
 	if last.Get("from") != "2" || last.Has("to") || last.Get("side") != "both" {
 		t.Fatalf("query: %v", last)
 	}
-	for _, want := range []string{"# Oze: Concurrency Control", "## 第 2 页", "### Evaluation\n\n译：评估", "Oze wins.", "## 第 3 页", "[表格] Table 1: Results.", "（1 段尚未翻译）"} {
+	for _, want := range []string{"# Oze: Concurrency Control", "## 第 2 页", "### Evaluation\n\n译：评估", "Oze wins.", "## 第 3 页", "[表格] Table 1: Results.", "[表格，PDF 文字层，行列结构未保留] Table 2: Cost. Oze 1.2 2PL 3.4", "[公式]\n$$a^2$$", "[公式，PDF 文字层，上下标与分式可能错位] a 2 + b", "（2 段尚未翻译）"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}
 	}
-	if strings.Count(out, "ada@example.com") != 1 {
+	if strings.Count(out, "ada@example.com") != 1 || strings.Count(out, "$$a^2$$") != 1 {
 		t.Fatalf("unchanged translation printed twice:\n%s", out)
 	}
 	out, _ = runCLI(t, "read", "oze", "--side", "translation")
-	if strings.Contains(out, "Oze wins.") || !strings.Contains(out, "### 评估") {
+	if strings.Contains(out, "Oze wins.") || !strings.Contains(out, "### 评估") || !strings.Contains(out, "[表格] 表 2：成本。") {
 		t.Fatalf("translation side:\n%s", out)
 	}
 	if _, err = runCLI(t, "read", "阅读", "--pages", "1"); exitCode(err) != 2 {

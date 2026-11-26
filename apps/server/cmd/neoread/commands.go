@@ -326,6 +326,7 @@ type textBlock struct {
 	Href        string `json:"href,omitempty"`
 	Label       string `json:"label"`
 	Text        string `json:"text"`
+	Approximate bool   `json:"approximate,omitempty"`
 	Translation string `json:"translation,omitempty"`
 }
 type documentText struct {
@@ -420,7 +421,7 @@ func runRead(c *client, f *options, args []string, out io.Writer) error {
 			unit = b.Unit
 			fmt.Fprintf(out, "\n## %s\n", unitName(text.Type, unit))
 		}
-		fmt.Fprintf(out, "\n%s\n", formatBlock(b.Label, body))
+		fmt.Fprintf(out, "\n%s\n", formatBlock(b.Label, body, b.Approximate && f.side != "translation"))
 		if f.side == "both" {
 			switch strings.TrimSpace(b.Translation) {
 			case "":
@@ -444,15 +445,24 @@ func runRead(c *client, f *options, args []string, out io.Writer) error {
 	return nil
 }
 
-// formatBlock renders a layout block as Markdown-like text.
-func formatBlock(label, text string) string {
+// formatBlock renders a layout block as Markdown-like text. Approximate
+// formulas and tables come from the PDF text layer and say so.
+func formatBlock(label, text string, approximate bool) string {
 	switch label {
 	case "doc_title", "paragraph_title":
 		return "### " + text
-	case "chart", "image", "table", "seal":
-		return "[" + map[string]string{"chart": "图表", "image": "图片", "table": "表格", "seal": "印章"}[label] + "] " + text
-	case "display_formula":
-		return "[公式] " + text
+	case "table":
+		if approximate {
+			return "[表格，PDF 文字层，行列结构未保留] " + text
+		}
+		return "[表格] " + text
+	case "chart", "image", "seal":
+		return "[" + map[string]string{"chart": "图表", "image": "图片", "seal": "印章"}[label] + "] " + text
+	case "display_formula", "inline_formula":
+		if approximate {
+			return "[公式，PDF 文字层，上下标与分式可能错位] " + text
+		}
+		return "[公式]\n" + text
 	case "algorithm":
 		return "[算法]\n" + text
 	}

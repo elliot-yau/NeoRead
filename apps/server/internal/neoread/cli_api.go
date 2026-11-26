@@ -3,6 +3,7 @@ package neoread
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -13,11 +14,14 @@ import (
 // chapters for an EPUB.
 
 type textBlock struct {
-	ID          string `json:"id"`
-	Unit        int    `json:"unit"`
-	Href        string `json:"href,omitempty"`
-	Label       string `json:"label"`
-	Text        string `json:"text"`
+	ID    string `json:"id"`
+	Unit  int    `json:"unit"`
+	Href  string `json:"href,omitempty"`
+	Label string `json:"label"`
+	Text  string `json:"text"`
+	// Approximate marks formula or table text taken from the PDF text layer,
+	// which keeps the characters but loses sub/superscripts, fractions and cells.
+	Approximate bool   `json:"approximate,omitempty"`
 	Translation string `json:"translation,omitempty"`
 }
 type documentText struct {
@@ -42,6 +46,14 @@ func (s *Server) readDocumentText(d Document, translations bool) (documentText, 
 		}
 		return out, err
 	}
+	// Converted formulas live in the translation records, so PDFs with
+	// formulas need them even on the source side.
+	var done map[string]TranslationBlock
+	if m, ok := source.(layoutManifest); translations || ok && slices.ContainsFunc(m.Blocks, isFormula) {
+		if done, err = s.completeTranslations(d.ID, source); err != nil {
+			return out, err
+		}
+	}
 	switch m := source.(type) {
 	case layoutManifest:
 		out.Parsed = true
@@ -51,14 +63,11 @@ func (s *Server) readDocumentText(d Document, translations bool) (documentText, 
 			if isPDFPageDecoration(b) {
 				continue
 			}
-			text := strings.TrimSpace(b.Text)
-			if isImageAsset(b) {
-				text = strings.TrimSpace(b.Caption)
-			}
+			text, approximate := pdfBlockText(b, done[b.ID].FormulaMarkdown)
 			if text == "" {
 				continue
 			}
-			out.Blocks = append(out.Blocks, textBlock{ID: b.ID, Unit: b.Page, Label: b.Label, Text: text})
+			out.Blocks = append(out.Blocks, textBlock{ID: b.ID, Unit: b.Page, Label: b.Label, Text: text, Approximate: approximate})
 		}
 	case epubTranslationDocument:
 		out.Parsed = true
@@ -78,13 +87,9 @@ func (s *Server) readDocumentText(d Document, translations bool) (documentText, 
 	if !translations {
 		return out, nil
 	}
-	items, err := s.translations(d.ID, source)
-	if err != nil {
-		return out, err
-	}
-	targets := map[string]string{}
-	for _, t := range items {
-		if t.Status != "complete" {
+	for i := range out.Blocks {
+		t, ok := done[out.Blocks[i].ID]
+		if !ok {
 			continue
 		}
 		parts := []string{}
@@ -94,12 +99,50 @@ func (s *Server) readDocumentText(d Document, translations bool) (documentText, 
 		if t.FormulaMarkdown != "" {
 			parts = append(parts, t.FormulaMarkdown)
 		}
-		targets[t.BlockID] = strings.TrimSpace(strings.Join(parts, " "))
-	}
-	for i := range out.Blocks {
-		out.Blocks[i].Translation = targets[out.Blocks[i].ID]
+		out.Blocks[i].Translation = strings.TrimSpace(strings.Join(parts, " "))
 	}
 	return out, nil
+}
+
+// completeTranslations returns the completed translation records by block.
+func (s *Server) completeTranslations(documentID string, source translationInput) (map[string]TranslationBlock, error) {
+	items, err := s.translations(documentID, source)
+	if err != nil {
+		return nil, err
+	}
+	done := map[string]TranslationBlock{}
+	for _, t := range items {
+		if t.Status == "complete" {
+			done[t.BlockID] = t
+		}
+	}
+	return done, nil
+}
+
+// pdfBlockText is the readable text of a layout block. Formulas prefer the
+// LaTeX converted from their image and fall back to the text layer; tables and
+// algorithms keep their text layer after the caption; other images read only
+// their caption.
+func pdfBlockText(b PDFBlock, formulaLaTeX string) (text string, approximate bool) {
+	body, caption := strings.TrimSpace(b.Text), strings.TrimSpace(b.Caption)
+	switch {
+	case isFormula(b):
+		if latex := strings.TrimSpace(formulaLaTeX); latex != "" {
+			return latex, false
+		}
+		return body, body != ""
+	case b.Label == "table" || b.Label == "algorithm":
+		switch {
+		case body == "" || body == caption:
+			return caption, false
+		case caption == "" || strings.HasPrefix(body, caption):
+			return body, b.Label == "table"
+		}
+		return caption + "\n" + body, b.Label == "table"
+	case isImageAsset(b):
+		return caption, false
+	}
+	return body, false
 }
 
 func (s *Server) documentText(w http.ResponseWriter, r *http.Request) {

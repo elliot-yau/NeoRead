@@ -5884,8 +5884,10 @@ export interface components {
             /** @description EPUB chapter resource. */
             href?: string;
             label: string;
-            /** @description Source text, or a figure caption; empty on the translation side. */
+            /** @description Source text; a figure caption; the caption and text layer of a table or algorithm; or a formula's converted LaTeX, falling back to its text layer. Empty on the translation side. */
             text: string;
+            /** @description The text of this formula or table comes from the PDF text layer, which keeps the characters but loses sub/superscripts, fractions and table cells. */
+            approximate?: boolean;
             /** @description Completed translation, when requested. */
             translation?: string;
         };

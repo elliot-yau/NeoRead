@@ -1,6 +1,7 @@
 package neoread
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -89,6 +90,85 @@ func TestDocumentTextReadsParsedPagesInOrder(t *testing.T) {
 		if w := request(t, s, "GET", "/api/documents/doc/text"+bad, nil); w.Code != 400 {
 			t.Fatalf("%s: %d", bad, w.Code)
 		}
+	}
+}
+
+// Formulas and tables used to be replaced by their (usually empty) caption, so
+// `neoread read` dropped every equation and every table value.
+func TestDocumentTextKeepsFormulasAndTables(t *testing.T) {
+	s := testServer(t)
+	if _, err := s.Store.DB.Exec("INSERT INTO documents(id,type,title,author,size,created_at,last_opened_at,library) VALUES('math','pdf','Attention','',1,?,?,'papers')", now(), now()); err != nil {
+		t.Fatal(err)
+	}
+	block := func(id, label, text, caption string) PDFBlock {
+		b := PDFBlock{ID: id, Page: 1, Label: label, Text: text, Caption: caption, Image: "assets/" + id + ".png"}
+		b.Bounds.X, b.Bounds.Y, b.Bounds.Width, b.Bounds.Height = .1, .3, .6, .1
+		return b
+	}
+	converted := block("p1-b1", "display_formula", "QK T Attention( Q, K, V ) = softmax( √ ) V d k", "")
+	m := layoutManifest{Pages: 1, Blocks: []PDFBlock{
+		converted,
+		block("p1-b2", "display_formula", "FFN( x ) = max(0 , xW + b ) W + b 1 1 2 2", ""),
+		block("p1-b3", "display_formula", "", ""),
+		block("p1-b4", "table", "Table 2: BLEU scores. Transformer (big) 28.4 41.8", "Table 2: BLEU scores."),
+		block("p1-b5", "table", "Model EN-DE ConvS2S 25.16", "Table 3: Variants."),
+		block("p1-b6", "table", "", "Table 4: Parsing."),
+		block("p1-b7", "chart", "axis labels 0 10 20", "Figure 3: Attention heads."),
+		block("p1-b8", "algorithm", "1: for each step do", "Algorithm 1: Training."),
+	}}
+	dir := s.analysisDir("math")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(m)
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	latex := "$$\\mathrm{Attention}(Q,K,V)=\\mathrm{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$$"
+	record := newTranslation(converted)
+	record.Status, record.FormulaMarkdown = "complete", latex
+	if err := s.saveTranslation("math", record); err != nil {
+		t.Fatal(err)
+	}
+
+	type want struct {
+		id, text    string
+		approximate bool
+	}
+	check := func(query string, wants []want) []textBlock {
+		t.Helper()
+		w := request(t, s, "GET", "/api/documents/math/text"+query, nil)
+		if w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		blocks := decodeBody[documentText](t, w.Body.Bytes()).Blocks
+		if len(blocks) != len(wants) {
+			t.Fatalf("blocks: %+v", blocks)
+		}
+		for i, w := range wants {
+			if b := blocks[i]; b.ID != w.id || b.Text != w.text || b.Approximate != w.approximate {
+				t.Fatalf("block %d = %+v, want %+v", i, b, w)
+			}
+		}
+		return blocks
+	}
+	source := []want{
+		{"p1-b1", latex, false},
+		{"p1-b2", "FFN( x ) = max(0 , xW + b ) W + b 1 1 2 2", true},
+		{"p1-b4", "Table 2: BLEU scores. Transformer (big) 28.4 41.8", true},
+		{"p1-b5", "Table 3: Variants.\nModel EN-DE ConvS2S 25.16", true},
+		{"p1-b6", "Table 4: Parsing.", false},
+		{"p1-b7", "Figure 3: Attention heads.", false},
+		{"p1-b8", "Algorithm 1: Training.\n1: for each step do", false},
+	}
+	check("", source)
+	if blocks := check("?side=both", source); blocks[0].Translation != latex || blocks[1].Translation != "" {
+		t.Fatalf("converted formula missing from the translation side: %+v", blocks[:2])
+	}
+
+	hits, err := s.searchLibrary(context.Background(), []Document{{ID: "math", Type: "pdf", Title: "Attention"}}, []string{"41.8"}, 10)
+	if err != nil || len(hits) != 1 || hits[0].BlockID != "p1-b4" {
+		t.Fatalf("table values are not searchable: %v %+v", err, hits)
 	}
 }
 
